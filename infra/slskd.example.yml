@@ -1,0 +1,29 @@
+# Copy to slskd.yml (gitignore it) before running `docker compose -f docker-compose.slskd.yml up`.
+# Reference: https://github.com/slskd/slskd/blob/master/docs/config.md
+
+soulseek:
+  # Credentials are also read from env (SLSKD_SLSK_USERNAME / SLSKD_SLSK_PASSWORD).
+  # Listed here for clarity; env wins when both are set.
+  username: ${SLSKD_SLSK_USERNAME}
+  password: ${SLSKD_SLSK_PASSWORD}
+
+web:
+  # Loopback already enforced at the docker port mapping. Belt + suspenders.
+  url_base: ''
+  authentication:
+    # JWT login is also possible, but we standardize on API key for service-to-service.
+    api_keys:
+      toolkit:
+        key: ${SLSKD_API_KEY}
+        role: 'administrator'
+        cidr: '127.0.0.0/8,::1/128'
+
+shares:
+  # Share the downloads folder back to the network to build upload ratio / standing.
+  # Revisit if upload pressure becomes a problem.
+  directories:
+    - /app/downloads
+
+feature:
+  # Enable Swagger UI at /swagger to browse the live API surface.
+  swagger: true

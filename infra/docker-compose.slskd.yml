@@ -1,0 +1,78 @@
+# slskd daemon + reconnect watchdog — the runtime pair the toolkit talks to.
+#
+# Usage:
+#   cp slskd.example.yml slskd.yml            # then fill credentials / API key
+#   docker compose -f docker-compose.slskd.yml up -d
+#
+# The toolkit's SlskdClient connects to http://127.0.0.1:5030 with SLSKD_API_KEY.
+
+services:
+  slskd:
+    image: slskd/slskd:0.22.4
+    container_name: slskd
+    restart: unless-stopped
+    # Bind to loopback only — never 0.0.0.0. slskd stays invisible to the network;
+    # reach the UI remotely via an SSH local-forward if needed.
+    ports:
+      - '127.0.0.1:5030:5030'
+    environment:
+      SLSKD_SLSK_USERNAME: ${SLSKD_SLSK_USERNAME}
+      SLSKD_SLSK_PASSWORD: ${SLSKD_SLSK_PASSWORD}
+      # 0002 → new dirs 0775, new files 0664: release subdirs slskd creates stay
+      # group-writable, so a same-GID consumer process can post-process files.
+      SLSKD_UMASK: "0002"
+    volumes:
+      - slskd_data:/app
+      - slskd_downloads:/app/downloads
+      - slskd_incomplete:/app/incomplete
+      - ./slskd.yml:/app/slskd.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:5030/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # Reconnect watchdog. slskd normally auto-reconnects to the Soulseek server, but
+  # has been observed to give up after a drop (state stuck "Disconnected",
+  # isTransitioning=false). Every search then fails server-side and consumers see
+  # "no_responses". This sidecar polls slskd's server state and re-issues a connect
+  # whenever it's logged out and not already mid-transition. The PUT is idempotent —
+  # a no-op when already connected — so a missed/extra tick is harmless.
+  slskd-watchdog:
+    image: curlimages/curl:8.11.1
+    container_name: slskd-watchdog
+    restart: unless-stopped
+    depends_on:
+      - slskd
+    environment:
+      SLSKD_BASE_URL: http://slskd:5030
+      SLSKD_API_KEY: ${SLSKD_API_KEY}
+      WATCHDOG_INTERVAL: "60"
+    # $$ escapes compose interpolation so these resolve at runtime from the
+    # container env (keeps the API key out of the compose-rendered command).
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "[watchdog] start: polling $$SLSKD_BASE_URL/api/v0/server every $${WATCHDOG_INTERVAL}s"
+        while true; do
+          state=$$(curl -fsS -H "X-API-Key: $$SLSKD_API_KEY" "$$SLSKD_BASE_URL/api/v0/server" 2>/dev/null || echo "")
+          case "$$state" in
+            *'"isLoggedIn":true'*) ;;
+            *'"isTransitioning":true'*) ;;
+            "") echo "[watchdog] slskd unreachable; retrying next tick" ;;
+            *)
+              echo "[watchdog] slskd logged out; requesting reconnect"
+              if curl -fsS -X PUT -H "X-API-Key: $$SLSKD_API_KEY" "$$SLSKD_BASE_URL/api/v0/server" >/dev/null 2>&1; then
+                echo "[watchdog] reconnect requested"
+              else
+                echo "[watchdog] reconnect request failed"
+              fi
+              ;;
+          esac
+          sleep "$$WATCHDOG_INTERVAL"
+        done
+
+volumes:
+  slskd_data:
+  slskd_downloads:
+  slskd_incomplete:
